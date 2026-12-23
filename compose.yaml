@@ -1,0 +1,91 @@
+services:
+  app:
+    build: .
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      DATABASE_URL: postgres://seatlock:seatlock@postgres:5432/seatlock
+      REDIS_URL: redis://redis:6379
+      RABBITMQ_URL: amqp://seatlock:seatlock@rabbitmq:5672
+      SESSION_SECRET: ${SESSION_SECRET:?Create .env from .env.example}
+      ADMIN_KEY: ${ADMIN_KEY:?Create .env from .env.example}
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://localhost:3000}
+      SECURE_COOKIES: ${SECURE_COOKIES:-false}
+      PAYMENT_MODE: ${PAYMENT_MODE:-simulator}
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
+      QUEUE_CAPACITY: ${QUEUE_CAPACITY:-64}
+      ADMISSION_SECONDS: ${ADMISSION_SECONDS:-90}
+      HOLD_SECONDS: ${HOLD_SECONDS:-300}
+      OFFER_SECONDS: ${OFFER_SECONDS:-300}
+    depends_on:
+      postgres: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: seatlock
+      POSTGRES_USER: seatlock
+      POSTGRES_PASSWORD: seatlock
+    volumes: [database:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U seatlock -d seatlock"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+  redis:
+    image: redis:8-alpine
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+  rabbitmq:
+    image: rabbitmq:4-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: seatlock
+      RABBITMQ_DEFAULT_PASS: seatlock
+    volumes: [rabbitmq:/var/lib/rabbitmq]
+    healthcheck:
+      test: [CMD, rabbitmq-diagnostics, -q, ping]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  integration:
+    profiles: [test]
+    build: .
+    init: true
+    volumes:
+      - ./tests:/app/tests:ro
+    environment:
+      TEST_DATABASE_URL: postgres://seatlock:seatlock@postgres:5432/seatlock
+      TEST_REDIS_URL: redis://redis:6379/1
+      TEST_RABBITMQ_URL: amqp://seatlock:seatlock@rabbitmq:5672
+    depends_on:
+      postgres: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    command: [node, --test, tests/api.test.js]
+  k6:
+    profiles: [load]
+    image: grafana/k6:1.2.3
+    volumes:
+      - ./tests:/tests:ro
+    environment:
+      BASE_URL: http://app:3000
+      SEAT: ${LOAD_SEAT:-H12}
+    depends_on:
+      app: {condition: service_healthy}
+    command: [run, /tests/contention.k6.js]
+volumes:
+  database:
+  rabbitmq:
